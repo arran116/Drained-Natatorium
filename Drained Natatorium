@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Drained Natatorium</title>
+<link rel="stylesheet" href="https://googleapis.com">
+<style>
+:root{--bg:#04080a;--fg:#d6e4e0;--dim:#7d928e;--accent:#7fe3c4;--warn:#ff5a4a;--panel:rgba(5,11,13,.86);--line:#1c2e30;color-scheme:dark}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 'IBM Plex Mono',ui-monospace,monospace;overflow:hidden}
+#stage{position:fixed;inset:0}
+#stage canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;inset:0;pointer-events:none;padding-block:0;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+#menu{pointer-events:auto;position:absolute;left:max(16px,env(safe-area-inset-left,0px));top:50%;transform:translateY(-50%);width:min(440px,calc(100% - 32px));background:var(--panel);border:1px solid var(--line);padding:22px 22px 18px;max-height:calc(100% - 32px);overflow:auto}
+#menu h1{font:900 54px/0.92 'Big Shoulders Display',sans-serif;letter-spacing:.01em;margin:0 0 4px;text-transform:uppercase;color:var(--fg)}
+#menu h1 span{color:var(--accent)}
+#menu p{margin:0 0 14px;color:var(--dim)}
+.modes{display:grid;gap:8px;margin:0 0 14px}
+.modes button{all:unset;box-sizing:border-box;cursor:pointer;border:1px solid var(--line);padding:10px 12px;display:grid;grid-template-columns:auto 1fr;gap:2px 12px;background:#081012}
+.modes button:hover,.modes button:focus-visible{border-color:var(--accent);background:#0c1a1c}
+.modes b{font:700 22px 'Big Shoulders Display',sans-serif;text-transform:uppercase;grid-row:span 2;color:var(--accent);align-self:center}
+.modes strong{font-weight:600}
+.modes small{color:var(--dim)}
+#vrbtn{all:unset;box-sizing:border-box;cursor:pointer;display:block;width:100%;text-align:center;padding:12px;background:var(--accent);color:#04100c;font:900 20px 'Big Shoulders Display',sans-serif;text-transform:uppercase;letter-spacing:.06em;margin-bottom:12px}
+#vrbtn:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.help{color:var(--dim);font-size:12px;margin:0}
+.help kbd{border:1px solid var(--line);padding:0 4px;color:var(--fg)}
+#hud{position:absolute;top:max(14px,env(safe-area-inset-top,0px));left:max(16px,env(safe-area-inset-left,0px));background:var(--panel);border:1px solid var(--line);padding:10px 12px;min-width:210px;font-size:12px;white-space:pre}
+#hud .k{color:#ffd24a}
+#hud .w{color:var(--warn)}
+#cross{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:rgba(214,228,224,.55)}
+#resume{position:absolute;left:50%;bottom:40px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);padding:8px 14px}
+#vig{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 45%,rgba(180,20,10,.55));opacity:0;transition:opacity .2s}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="ui">
+  <div id="vig"></div>
+  <div id="menu">
+    <h1>Drained<br><span>Natatorium</span></h1>
+    <p>The gym went dark years ago. Something still lives in the pool.</p>
+    <button id="vrbtn" hidden>Enter VR</button>
+    <div class="modes">
+      <button data-mode="1"><b>1</b><strong>Escape</strong><small>Find 5 keys and the 4 letter code. Get out alive.</small></button>
+      <button data-mode="2"><b>2</b><strong>Be the monster</strong><small>Hunt the survivors before 2 of them escape.</small></button>
+      <button data-mode="3"><b>3</b><strong>Turned</strong><small>Survive. If caught, you become a monster.</small></button>
+    </div>
+    <p class="help">Quest: Enter VR, then touch a mode button on the north wall with a hand. Push off floors and walls with your hands to move, like Gorilla Tag.<br>Desktop: <kbd>WASD</kbd> move, <kbd>Space</kbd> jump, <kbd>Shift</kbd> run, mouse look. At the keypad press <kbd>1</kbd>-<kbd>0</kbd> (or click keys).</p>
+  </div>
+  <div id="hud" hidden></div>
+  <div id="cross" hidden></div>
+  <div id="resume" hidden>Click the game to look around</div>
+</div>
+<script src="https://cloudflare.com"></script>
+<script>
+(function(){
+'use strict';
+const V3=THREE.Vector3;
+const HAND_R=0.11,GRAV=9.8,MAXV=10,KEYS_NEED=5;
+const WORDS=['POOL','SWIM','LOCK','RUST','DRIP','MOLD','TILE','DIVE'];
+const $=id=>document.getElementById(id);
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const pick=a=>a[(Math.random()*a.length)|0];
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const SPAWN=new V3(-16,0,-10.5);
+
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.xr.enabled=true;
+$('stage').appendChild(renderer.domElement);
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x04080a);
+scene.fog=new THREE.FogExp2(0x04080a,0.048);
+
+const rig=new THREE.Group();
+scene.add(rig);
+const camera=new THREE.PerspectiveCamera(72,window.innerWidth/window.innerHeight,0.04,70);
+rig.add(camera);
+
+scene.add(new THREE.HemisphereLight(0x4a6a72,0x10181c,1.0));
+const lamp=new THREE.PointLight(0xe6f6ff,1.1,16,1.4);
+camera.add(lamp);
+
+const flick=[];
+[[-8,3.8,-5],[12,3.8,-8],[-6,3.8,9],[12,3.8,9]].forEach(p=>{
+  const l=new THREE.PointLight(0x9dffd8,0.75,18,1.5);
+  l.position.set(p[0],p[1],p[2]);
+  scene.add(l);
+  flick.push({l:l,ph:Math.random()*10});
+});
+
+/* ---------- procedural textures ---------- */
+function ctex(size,fn){
+  const c=document.createElement('canvas');c.width=c.height=size;
+  const g=c.getContext('2d');fn(g,size);
+  const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=4;return t;
+}
+function grime(g,s,n,a){
+  for(let i=0;i<n;i++){
+    g.fillStyle='rgba(0,0,0,'+rnd(0.02,a)+')';
+    g.beginPath();g.arc(rnd(0,s),rnd(0,s),rnd(2,26),0,6.283);g.fill();
+  }
+}
+function tileTex(base,grout,dirt){
+  return ctex(256,function(g,s){
+    g.fillStyle=grout;g.fillRect(0,0,s,s);
+    const n=4,w=s/n;
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      g.fillStyle='hsl('+base[0]+','+base[1]+'%,'+(base[2]+rnd(-4,4))+'%)';
+      g.fillRect(x*w+2,y*w+2,w-4,w-4);
+    }
+    grime(g,s,dirt,.3);
+    g.strokeStyle='rgba(0,0,0,.5)';
+    for(let i=0;i<5;i++){
+      g.beginPath();let x=rnd(0,s),y=rnd(0,s);g.moveTo(x,y);
+      for(let k=0;k<5;k++){x+=rnd(-14,14);y+=rnd(-14,14);g.lineTo(x,y);}
+      g.stroke();
+    }
+  });
+}
+
+const T={};
+T.wood=ctex(256,function(g,s){
+  for(let i=0;i<8;i++){
+    g.fillStyle='hsl(27,'+rnd(22,38)+'%,'+rnd(17,27)+'%)';
+    g.fillRect(0,i*32,s,32);
+    g.fillStyle='rgba(0,0,0,.45)';g.fillRect(0,i*32,s,2);
+  }
+  for(let i=0;i<40;i++){
+    g.fillStyle='rgba(0,0,0,.15)';
+    g.fillRect(rnd(0,s),Math.floor(rnd(0,8))*32,rnd(10,60),1);
+  }
+  grime(g,s,30,.25);
+});
+T.deck=tileTex([172,14,46],'#14181a',24);
+T.pit=tileTex([170,30,30],'#0c1214',40);
+T.wall=ctex(256,function(g,s){
+  g.fillStyle='#4b5558';g.fillRect(0,0,s,s);
+  for(let i=0;i<1400;i++){
+    g.fillStyle='rgba('+(Math.random()>.5?'255,255,255':'0,0,0')+','+rnd(.01,.06)+')';
+    g.fillRect(rnd(0,s),rnd(0,s),rnd(1,4),rnd(1,4));
+  }
+  grime(g,s,26,.3);
+  g.fillStyle='rgba(30,50,40,.35)';
+  for(let i=0;i<8;i++)g.fillRect(rnd(0,s),0,rnd(2,6),rnd(40,s));
+});
+T.metal=ctex(128,function(g,s){
+  g.fillStyle='#4a3a30';g.fillRect(0,0,s,s);
+  for(let i=0;i<500;i++){
+    g.fillStyle='rgba('+(Math.random()>.5?'150,70,30':'20,10,5')+','+rnd(.05,.3)+')';
+    g.fillRect(rnd(0,s),rnd(0,s),rnd(1,5),rnd(1,9));
+  }
+});
+T.ceil=ctex(128,function(g,s){g.fillStyle='#232a2c';g.fillRect(0,0,s,s);grime(g,s,20,.4);});
+
+const M={};
+['wood','deck','pit','wall','metal','ceil'].forEach(function(k){
+  M[k]=new THREE.MeshLambertMaterial({map:T[k]});
+});
+M.door=new THREE.MeshLambertMaterial({color:0x6d7c82,map:T.metal});
+
+/* ---------- level geometry & collision ---------- */
+const solids=[];
+function scaleUV(g,w,h,d){
+  const uv=g.attributes.uv;
+  const dims=[[d,h],[d,h],[w,d],[w,d],[w,h],[w,h]];
+  for(let f=0;f<6;f++)for(let i=0;i<4;i++){
+    const k=f*4+i;
+    uv.setXY(k,uv.getX(k)*dims[f][0]*0.35,uv.getY(k)*dims[f][1]*0.35);
+  }
+}
+function addBox(x,y,z,w,h,d,mat,noSolid){
+  const g=new THREE.BoxGeometry(w,h,d);
+  scaleUV(g,w,h,d);
+  const mesh=new THREE.Mesh(g,mat);
+  mesh.position.set(x,y,z);
+  scene.add(mesh);
+  const box={minX:x-w/2,maxX:x+w/2,minY:y-h/2,maxY:y+h/2,minZ:z-d/2,maxZ:z+d/2,mesh:mesh};
+  if(!noSolid)solids.push(box);
+  return box;
+}
+function sphereBox(b,p,r,out){
+  const cx=clamp(p.x,b.minX,b.maxX);
+  const cy=clamp(p.y,b.minY,b.maxY);
+  const cz=clamp(p.z,b.minZ,b.maxZ);
+  const dx=p.x-cx,dy=p.y-cy,dz=p.z-cz;
+  const d2=dx*dx+dy*dy+dz*dz;
+  if(d2>=r*r)return 0;
+  const d=Math.sqrt(d2);
+  if(d>1e-5){out.set(dx/d,dy/d,dz/d);return r-d;}
+  const ox=Math.min(p.x-b.minX,b.maxX-p.x);
+  const oy=Math.min(p.y-b.minY,b.maxY-p.y);
+  const oz=Math.min(p.z-b.minZ,b.maxZ-p.z);
+  if(oy<=ox&&oy<=oz){out.set(0,p.y>(b.minY+b.maxY)/2?1:-1,0);return r+oy;}
+  if(ox<=oz){out.set(p.x>(b.minX+b.maxX)/2?1:-1,0,0);return r+ox;}
+  out.set(0,0,p.z>(b.minZ+b.maxZ)/2?1:-1);return r+oz;
+}
+function groundAt(x,z,maxY){
+  let top=-10;
+  for(let i=0;i<solids.length;i++){
+    const b=solids[i];
+    if(x>=b.minX-0.05&&x<=b.maxX+0.05&&z>=b.minZ-0.05&&z<=b.maxZ+0.05&&b.maxY<=maxY){
+      if(b.maxY>top)top=b.maxY;
+    }
+  }
+  return top;
+}
+function blocked(x,z,y,r){
+  const p=new V3(),n=new V3();
+  for(let h=0.45;h<=1.5;h+=0.5){
+    p.set(x,y+h,z);
+    for(let i=0;i<solids.length;i++)if(sphereBox(solids[i],p,r,n)>0)return true;
+  }
+  return false;
+}
+function blockedAt(x,z,y){return blocked(x,z,y,0.38);}
+
+/* Build Abandoned Gym (West: x -20..0) & Drained Pool (East: x 0..20) */
+let exitDoorBox=null;
+(function buildLevel(){
+  // Ceiling & outer perimeter
+  addBox(0,5.2,0,41,0.4,31,M.ceil);
+Use code with caution.
+addBox(0,2.5,-15.2,41,5.2,0.4,M.wall); // North wall
+addBox(0,2.5,15.2,41,5.2,0.4,M.wall);  // South wall
+addBox(-20.2,2.5,0,0.4,5.2,31,M.wall); // West wall
+// East wall with exit doorway at z=6..9
+addBox(20.2,2.5,-4.5,0.4,5.2,21,M.wall);
+addBox(20.2,2.5,12.1,0.4,5.2,6.2,M.wall);
+addBox(20.2,4.1,7.5,0.4,2.0,3.0,M.wall);
+// Exit corridor behind door
+addBox(22.2,-0.2,7.5,4.4,0.4,5.0,M.deck);
+addBox(22.2,2.5,5.1,4.4,5.2,0.3,M.wall);
+addBox(22.2,2.5,9.9,4.4,5.2,0.3,M.wall);
+addBox(24.3,2.5,7.5,0.3,5.2,5.0,M.wall);
+const exitGlow=new THREE.PointLight(0x7fe3c4,1.2,7);exitGlow.position.set(22.5,2.2,7.5);scene.add(exitGlow);
+// Exit Door
+exitDoorBox=addBox(20.2,1.55,7.5,0.28,3.1,2.9,M.door);
+// West Gym Floor (wood)
+addBox(-10,-0.2,0,20,0.4,30,M.wood);
+// Divider wall between Gym and Pool with 3 wide archways
+addBox(0,2.5,-11.2,0.5,5.2,7.6,M.wall);
+addBox(0,2.5,-1.5,0.5,5.2,6.0,M.wall);
+addBox(0,2.5,6.8,0.5,5.2,4.6,M.wall);
+addBox(0,2.5,13.2,0.5,5.2,3.6,M.wall);
+addBox(0,4.1,0,0.5,2.0,30,M.wall);
+// East Pool Deck around drained pool pit (pit is x: 4..16, z: -10..4, depth -2.4)
+addBox(2.0,-0.2,0,4.0,0.4,30,M.deck);     // West deck
+addBox(18.0,-0.2,0,4.0,0.4,30,M.deck);    // East deck
+addBox(10.0,-0.2,-12.5,12.0,0.4,5.0,M.deck); // North deck
+addBox(10.0,-0.2,9.5,12.0,0.4,11.0,M.deck);  // South deck
+// Drained Pool Pit floor & inner walls
+addBox(10.0,-2.6,-3.0,12.4,0.4,14.4,M.pit);
+addBox(4.0,-1.3,-3.0,0.3,2.6,14.0,M.pit);
+addBox(16.0,-1.3,-3.0,0.3,2.6,14.0,M.pit);
+addBox(10.0,-1.3,-10.0,12.0,2.6,0.3,M.pit);
+addBox(10.0,-1.3,4.0,12.0,2.6,0.3,M.pit);
+// Pool stairs (x: 4..8.5, z: -2) so players and AI can walk/climb out
+for(let s=0;s<6;s++){
+addBox(4.3+s0.72,-0.35-s0.38,-2.0,0.8,0.4,2.4,M.pit);
+}
+// Ruined gym obstacles (climbable bleachers, fallen pillars, lockers, diving board)
+addBox(-15,0.4,-4,4.5,0.8,2.2,M.wood);
+addBox(-15.5,1.0,-4.4,4.5,0.6,1.4,M.wood);
+addBox(-16,1.6,-4.8,4.5,0.6,0.8,M.wood);
+addBox(-9,0.75,-9,1.2,1.5,5.0,M.metal);
+addBox(-9,0.75,8.5,1.2,1.5,5.5,M.metal);
+addBox(-14,1.2,6,1.6,2.4,1.6,M.wall);
+// Broken angled pillar in gym
+const p1=addBox(-6,1.1,1.5,0.9,3.2,0.9,M.wall);
+p1.mesh.rotation.z=0.35;
+// Diving board over drained pool
+addBox(10,0.45,-10.2,1.1,0.2,3.4,M.wood);
+addBox(10,0.15,-11.4,1.2,0.4,1.2,M.metal);
+})();
+/* ---------- 3D World Mode Board (North Wall) & Keypad (Exit Door) ---------- */
+const vrModeButtons=[];
+(function buildWorldUI(){
+const labels=[
+{mode:1,title:'1: ESCAPE',sub:'Find 5 keys + 4-letter code',x:-17.5},
+{mode:2,title:'2: BE MONSTER',sub:'Hunt survivors before 2 escape',x:-14.5},
+{mode:3,title:'3: TURNED',sub:'If caught, become a monster',x:-11.5}
+];
+labels.forEach(item=>{
+const c=document.createElement('canvas');c.width=512;c.height=256;
+const g=c.getContext('2d');
+g.fillStyle='#081214';g.fillRect(0,0,512,256);
+g.strokeStyle='#7fe3c4';g.lineWidth=8;g.strokeRect(6,6,500,244);
+g.fillStyle='#7fe3c4';g.font='bold 46px "IBM Plex Mono",monospace';g.fillText(item.title,28,90);
+g.fillStyle='#d6e4e0';g.font='26px "IBM Plex Mono",monospace';g.fillText(item.sub,28,165);
+const tex=new THREE.CanvasTexture(c);
+const mesh=new THREE.Mesh(new THREE.BoxGeometry(2.4,1.2,0.16),new THREE.MeshBasicMaterial({map:tex}));
+mesh.position.set(item.x,1.55,-14.9);
+scene.add(mesh);
+vrModeButtons.push({mode:item.mode,mesh:mesh,pos:new V3(item.x,1.55,-14.9)});
+});
+})();
+const keypadBtns=[];
+let kpScreenTex=null,kpScreenCanvas=null;
+function updateKeypadScreen(){
+if(!kpScreenCanvas)return;
+const g=kpScreenCanvas.getContext('2d');
+g.fillStyle='#030c0a';g.fillRect(0,0,512,256);
+g.strokeStyle=G.doorOpen?'#7fe3c4':'#ffd24a';g.lineWidth=8;g.strokeRect(4,4,504,248);
+g.fillStyle='#7d928e';g.font='26px "IBM Plex Mono",monospace';
+g.fillText('KEYS: '+G.keys+'/'+KEYS_NEED,28,55);
+g.fillStyle=G.doorOpen?'#7fe3c4':'#59ffe0';
+g.font='bold 74px "IBM Plex Mono",monospace';
+const disp=(G.entered+'____').slice(0,4).split('').join(' ');
+g.fillText(G.doorOpen?'UNLOCKED':disp,28,165);
+kpScreenTex.needsUpdate=true;
+}
+(function buildKeypad(){
+kpScreenCanvas=document.createElement('canvas');kpScreenCanvas.width=512;kpScreenCanvas.height=256;
+kpScreenTex=new THREE.CanvasTexture(kpScreenCanvas);
+const scr=new THREE.Mesh(new THREE.BoxGeometry(0.12,0.55,1.1),new THREE.MeshBasicMaterial({map:kpScreenTex}));
+scr.position.set(19.95,2.15,5.3);
+scene.add(scr);
+for(let i=0;i<10;i++){
+const col=i%3,row=Math.floor(i/3);
+const z=5.65-col0.32,y=1.65-row0.26;
+const c=document.createElement('canvas');c.width=c.height=64;
+const g=c.getContext('2d');
+g.fillStyle='#102022';g.fillRect(0,0,64,64);
+g.strokeStyle='#59ffe0';g.lineWidth=4;g.strokeRect(2,2,60,60);
+g.fillStyle='#d6e4e0';g.font='bold 34px "IBM Plex Mono",monospace';g.textAlign='center';g.textBaseline='middle';
+g.fillText('?',32,34);
+const tex=new THREE.CanvasTexture(c);
+const btn=new THREE.Mesh(new THREE.BoxGeometry(0.1,0.2,0.24),new THREE.MeshBasicMaterial({map:tex}));
+btn.position.set(19.94,y,z);
+scene.add(btn);
+keypadBtns.push({idx:i,mesh:btn,canvas:c,tex:tex,char:'A',pos:new V3(19.94,y,z)});
+}
+})();
+function setupKeypadLetters(){
+const pool='ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').filter(ch=>G.code.indexOf(ch)<0);
+const chars=G.code.split('');
+while(chars.length<10){
+const idx=(Math.random()pool.length)|0;
+chars.push(pool.splice(idx,1)[0]);
+}
+for(let i=chars.length-1;i>0;i--){
+const j=(Math.random()(i+1))|0;
+const tmp=chars[i];chars[i]=chars[j];chars[j]=tmp;
+}
+keypadBtns.forEach((b,i)=>{
+b.char=chars[i];
+const g=b.canvas.getContext('2d');
+g.fillStyle='#102022';g.fillRect(0,0,64,64);
+g.strokeStyle='#59ffe0';g.lineWidth=4;g.strokeRect(2,2,60,60);
+g.fillStyle='#d6e4e0';g.font='bold 34px "IBM Plex Mono",monospace';g.textAlign='center';g.textBaseline='middle';
+g.fillText(b.char,32,34);
+b.tex.needsUpdate=true;
+});
+updateKeypadScreen();
+}
+function pressKeypad(idx){
+if(G.state!=='playing'||G.doorOpen)return;
+const btn=keypadBtns[idx];
+if(!btn)return;
+sfx('tap');
+G.entered+=btn.char;
+if(G.entered.length>=4){
+if(G.entered===G.code&&G.keys>=KEYS_NEED){
+G.doorOpen=true;
+sfx('open');
+exitDoorBox.mesh.position.y=4.3;
+exitDoorBox.minY=3.0;exitDoorBox.maxY=5.6;
+}else{
+sfx('bad');
+G.entered='';
+}
+}
+updateKeypadScreen();
+}
+/* ---------- navigation graph for AI ---------- */
+const nodes=[];
+function addNode(x,z){
+const y=groundAt(x,z,0.6);
+if(blocked(x,z,y,0.5))return -1;
+nodes.push({x:x,z:z,y:y,adj:[]});
+return nodes.length-1;
+}
+function segClear(x1,z1,y1,x2,z2){
+const d=Math.hypot(x2-x1,z2-z1),n=Math.max(1,Math.ceil(d/0.3));let cy=y1;
+for(let i=1;i<=n;i++){
+const t=i/n,x=x1+(x2-x1)t,z=z1+(z2-z1)t;
+const gy=groundAt(x,z,cy+0.56);
+if(cy-gy>0.5||blockedAt(x,z,gy))return false;
+cy=gy;
+}
+return true;
+}
+(function buildGraph(){
+for(let x=-18;x<=18;x+=3)for(let z=-13.5;z<=13.5;z+=3)addNode(x,z);
+[[-0.5,-6],[1,-6],[2.5,-6],[-10,1.5],[-10,3],[-10,4.5],[0,1.5],[0,3],[0,4.5],[10,1.5],[10,3],[10,4.5],
+[-7.5,9],[-6,9],[-4.5,9],[4.5,9],[6,9],[7.5,9],[18.4,9],[20,9],[22,9],[18.4,6.3],
+[4,-2],[5.3,-2],[5.9,-2],[6.5,-2],[7.1,-2],[7.7,-2],[8.3,-2]].forEach(function(p){addNode(p[0],p[1]);});
+for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
+const a=nodes[i],b=nodes[j];
+if(Math.hypot(a.x-b.x,a.z-b.z)>4.4||Math.abs(a.y-b.y)>0.6)continue;
+if(segClear(a.x,a.z,a.y,b.x,b.z)&&segClear(b.x,b.z,b.y,a.x,a.z)){a.adj.push(j);b.adj.push(i);}
+}
+})();
+function nearestNode(x,z,y,needClear,ty){
+const list=[];
+for(let i=0;i<nodes.length;i++){
+const n=nodes[i];
+let d=(n.x-x)(n.x-x)+(n.z-z)(n.z-z);
+if(ty!==undefined&&Math.abs(n.y-ty)>0.9)d+=400;
+list.push([d,i]);
+}
+list.sort(function(a,b){return a[0]-b[0];});
+for(let k=0;k<Math.min(10,list.length);k++){
+const n=nodes[list[k][1]];
+if(!needClear||segClear(x,z,y,n.x,n.z))return list[k][1];
+}
+return list[0][1];
+}
+function findPath(sx,sz,sy,tx,tz,ty){
+const a=nearestNode(sx,sz,sy,true),b=nearestNode(tx,tz,0,false,ty),N=nodes.length;
+const dist=new Float32Array(N).fill(1e9),prev=new Int16Array(N).fill(-1),done=new Uint8Array(N);
+dist[a]=0;
+for(;;){
+let u=-1,bd=1e9;
+for(let i=0;i<N;i++)if(!done[i]&&dist[i]<bd){bd=dist[i];u=i;}
+if(u<0||u===b)break;
+done[u]=1;
+const nu=nodes[u];
+for(let k=0;k<nu.adj.length;k++){
+const v=nu.adj[k],nv=nodes[v],nd=dist[u]+Math.hypot(nu.x-nv.x,nu.z-nv.z);
+if(nd<dist[v]){dist[v]=nd;prev[v]=u;}
+}
+}
+const path=[];let c=b;
+if(dist[b]<1e8){
+while(c>=0){path.push({x:nodes[c].x,z:nodes[c].z});c=prev[c];}
+path.reverse();
+}
+path.push({x:tx,z:tz});
+return path;
+}
+function randomNode(minDist,from,noPit){
+for(let t=0;t<60;t++){
+const n=pick(nodes);
+if(noPit&&n.y<-0.5)continue;
+if(Math.hypot(n.x-from.x,n.z-from.z)>=minDist)return n;
+}
+return pick(nodes);
+}
+/* ---------- characters ---------- /
+function bx(w,h,d,color,basic){
+return new THREE.Mesh(new THREE.BoxGeometry(w,h,d),basic?new THREE.MeshBasicMaterial({color:color}):new THREE.MeshLambertMaterial({color:color}));
+}
+function makeMonsterMesh(){
+const g=new THREE.Group(),skin=0x27352f;
+const torso=bx(0.7,0.95,0.42,skin);torso.position.y=1.25;g.add(torso);
+const head=bx(0.42,0.38,0.4,0x1d2924);head.position.set(0,1.95,0.08);g.add(head);
+[-0.1,0.1].forEach(function(x){const e=bx(0.07,0.05,0.04,0xff3322,true);e.position.set(x,1.98,0.29);g.add(e);});
+const jaw=bx(0.3,0.1,0.3,0x120c0c);jaw.position.set(0,1.76,0.14);g.add(jaw);
+const arms=[],legs=[];
+[-1,1].forEach(function(sd){
+const ap=new THREE.Group();ap.position.set(sd0.5,1.65,0);
+const a=bx(0.16,1.4,0.16,skin);a.position.y=-0.7;ap.add(a);
+const cl=bx(0.2,0.25,0.2,0x0c0f0e);cl.position.y=-1.45;ap.add(cl);g.add(ap);arms.push(ap);
+const lp=new THREE.Group();lp.position.set(sd0.2,0.8,0);
+const l=bx(0.2,0.8,0.22,0x1a2520);l.position.y=-0.4;lp.add(l);g.add(lp);legs.push(lp);
+});
+g.userData={arms:arms,legs:legs};g.scale.setScalar(1.1);return g;
+}
+function makeBotMesh(){
+const g=new THREE.Group();
+const torso=bx(0.5,0.7,0.3,0x3f8fb0);torso.position.y=1.15;g.add(torso);
+const head=bx(0.28,0.28,0.28,0xe8d9c0);head.position.y=1.68;g.add(head);
+const vis=bx(0.2,0.06,0.04,0x9ff4ff,true);vis.position.set(0,1.7,0.15);g.add(vis);
+const arms=[],legs=[];
+[-1,1].forEach(function(sd){
+const ap=new THREE.Group();ap.position.set(sd0.34,1.45,0);
+const a=bx(0.12,0.6,0.12,0x2f6f8a);a.position.y=-0.3;ap.add(a);g.add(ap);arms.push(ap);
+const lp=new THREE.Group();lp.position.set(sd0.13,0.8,0);
+const l=bx(0.16,0.8,0.18,0x23323a);l.position.y=-0.4;lp.add(l);g.add(lp);legs.push(lp);
+});
+g.userData={arms:arms,legs:legs};return g;
+}
+function lerpAngle(a,b,t){let d=b-a;while(d>Math.PI)d-=6.2832;while(d<-Math.PI)d+=6.2832;return a+dt;}
+function aiMove(e,dt,speed){
+let tx,tz;
+while(e.path&&e.pi<e.path.length){
+const p=e.path[e.pi];
+if(Math.hypot(p.x-e.x,p.z-e.z)<0.45&&e.pi<e.path.length-1){e.pi++;continue;}
+tx=p.x;tz=p.z;break;
+}
+if(tx===undefined)return true;
+const dx=tx-e.x,dz=tz-e.z,d=Math.hypot(dx,dz);
+if(d<0.25&&e.pi>=e.path.length-1)return true;
+const step=Math.min(d,speeddt),nx=e.x+dx/dstep,nz=e.z+dz/dstep;
+let moved=false;
+if(!blockedAt(nx,nz,e.y)){e.x=nx;e.z=nz;moved=true;}
+else if(!blockedAt(nx,e.z,e.y)){e.x=nx;moved=true;}
+else if(!blockedAt(e.x,nz,e.y)){e.z=nz;moved=true;}
+e.stuck=moved?0:e.stuck+dt;
+e.y=groundAt(e.x,e.z,e.y+0.56);
+e.yaw=lerpAngle(e.yaw,Math.atan2(dx,dz),Math.min(1,dt8));
+if(moved)e.walk+=speeddt;
+return false;
+}
+function poseEntity(e,moving){
+const m=e.mesh,u=m.userData,sw=Math.sin(e.walk2.6);
+m.position.set(e.x,e.y,e.z);m.rotation.y=e.yaw;
+const amp=moving?0.7:0.05;
+u.arms[0].rotation.x=swamp;u.arms[1].rotation.x=-swamp;
+u.legs[0].rotation.x=-swamp;u.legs[1].rotation.x=swamp;
+}
+/* ---------- game state ---------- */
+const G={state:'menu',mode:0,role:'survivor',keys:0,letters:[false,false,false,false],code:'POOL',entered:'',doorOpen:false,t:0,caught:0,escaped:0,botTotal:0,grace:0,resultT:0,lastResult:''};
+const headL=new V3(0,1.55,0),vel=new V3();
+let monsters=[],bots=[];
+function headW(){return new V3(rig.position.x+headL.x,rig.position.y+headL.y,rig.position.z+headL.z);}
+/* ---------- items: keys and code letters ---------- */
+const glowTex=ctex(64,function(g,s){const gr=g.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.fillRect(0,0,s,s);});
+function glowSprite(color,size){const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:color,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));sp.scale.set(size,size,1);return sp;}
+function makeKeyMesh(){
+const g=new THREE.Group(),mt=new THREE.MeshBasicMaterial({color:0xffd24a});
+const ring=new THREE.Mesh(new THREE.TorusGeometry(0.1,0.028,6,14),mt);ring.position.y=0.17;g.add(ring);
+const st=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.34,0.05),mt);g.add(st);
+[[0.07,-0.08],[0.06,-0.15]].forEach(function(p){const t=new THREE.Mesh(new THREE.BoxGeometry(0.1,0.04,0.04),mt);t.position.set(p[0],p[1],0);g.add(t);});
+g.add(glowSprite(0xffc040,1.0));g.scale.setScalar(1.5);return g;
+}
+function makeLetterMesh(){
+const c=document.createElement('canvas');c.width=c.height=128;
+const t=new THREE.CanvasTexture(c);
+const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true}));sp.scale.set(0.55,0.55,1);
+const g=new THREE.Group();g.add(sp);g.add(glowSprite(0x59ffe0,1.3));g.userData={canvas:c,tex:t};return g;
+}
+function drawLetter(g,letter,slot){
+const c=g.userData.canvas,x=c.getContext('2d');
+x.clearRect(0,0,128,128);x.fillStyle='rgba(4,16,16,.88)';x.fillRect(8,8,112,112);
+x.strokeStyle='#59ffe0';x.lineWidth=5;x.strokeRect(8,8,112,112);
+x.fillStyle='#59ffe0';x.font='bold 80px "IBM Plex Mono",monospace';x.textAlign='center';x.textBaseline='middle';x.fillText(letter,64,68);
+x.font='bold 18px "IBM Plex Mono",monospace';x.textAlign='left';x.fillText(String(slot+1),16,26);
+g.userData.tex.needsUpdate=true;
+}
+const items=[];
+[[-15,1.3,-1],[14,-1.4,-8],[-12,1.3,10.5],[0,1.3,6.5],[16,1.3,13]].forEach(function(p,i){
+const m=makeKeyMesh();m.position.set(p[0],p[1],p[2]);scene.add(m);
+items.push({kind:'key',idx:i,x:p[0],y:p[1],z:p[2],gy:groundAt(p[0],p[2],0.6),mesh:m,got:false});
+});
+[[-4,1.4,-13],[14,1.4,-13.5],[-12,1.4,13.2],[4.2,1.4,13.5]].forEach(function(p,i){
+const m=makeLetterMesh();m.position.set(p[0],p[1],p[2]);scene.add(m);
+items.push({kind:'letter',idx:i,x:p[0],y:p[1],z:p[2],gy:groundAt(p[0],p[2],0.6),mesh:m,got:false});
+});
+/* ---------- audio and haptics ---------- /
+let AC=null,rumbleG=null;
+function initAudio(){
+if(AC){if(AC.state==='suspended')AC.resume();return;}
+try{
+AC=new (window.AudioContext||window.webkitAudioContext)();
+const mg=AC.createGain();mg.gain.value=0.5;mg.connect(AC.destination);
+const lp=AC.createBiquadFilter();lp.type='lowpass';lp.frequency.value=220;lp.connect(mg);
+[55,55.6,82.4].forEach(function(f){const o=AC.createOscillator();o.type='sawtooth';o.frequency.value=f;const g=AC.createGain();g.gain.value=0.035;o.connect(g);g.connect(lp);o.start();});
+const o=AC.createOscillator();o.type='sine';o.frequency.value=38;rumbleG=AC.createGain();rumbleG.gain.value=0;o.connect(rumbleG);rumbleG.connect(mg);o.start();
+}catch(e){AC=null;}
+}
+function tone(f,d,type,vol,delay){
+if(!AC)return;const t0=AC.currentTime+(delay||0),o=AC.createOscillator(),g=AC.createGain();
+o.type=type||'sine';o.frequency.value=f;g.gain.setValueAtTime(vol||0.2,t0);g.gain.exponentialRampToValueAtTime(0.0001,t0+d);
+o.connect(g);g.connect(AC.destination);o.start(t0);o.stop(t0+d+0.05);
+}
+function sfx(n){
+if(!AC)return;
+if(n==='pick'){tone(880,0.1,'sine',0.2);tone(1320,0.14,'sine',0.2,0.08);}
+else if(n==='tap')tone(660,0.07,'square',0.08);
+else if(n==='bad')tone(120,0.35,'sawtooth',0.25);
+else if(n==='open'){tone(300,0.4,'triangle',0.25);tone(450,0.5,'triangle',0.25,0.2);}
+else if(n==='caught'){tone(90,0.6,'sawtooth',0.35);tone(55,0.8,'square',0.25,0.1);}
+else if(n==='win'){[523,659,784,1047].forEach(function(f,i){tone(f,0.3,'triangle',0.22,i0.12);});}
+else if(n==='lose'){[392,311,262,196].forEach(function(f,i){tone(f,0.4,'sawtooth',0.18,i*0.18);});}
+else if(n==='start')tone(220,0.35,'triangle',0.2);
+}
+const ctrls=[renderer.xr.getController(0),renderer.xr.getController(1)];
+function haptic(i,v,ms){
+try{const c=ctrls[i],gp=c&&c.userData.gamepad,a=gp&&gp.hapticActuators&&gp.hapticActuators[0];if(a&&a.pulse)a.pulse(v,ms);}catch(e){}
+}
+/* ---------- controllers, hands, wrist display ---------- */
+const hands=[];
+const hudCanvas=document.createElement('canvas');hudCanvas.width=512;hudCanvas.height=320;
+const hudTex=new THREE.CanvasTexture(hudCanvas);
+const hudMesh=new THREE.Mesh(new THREE.PlaneGeometry(0.2,0.125),new THREE.MeshBasicMaterial({map:hudTex,transparent:true}));
+hudMesh.rotation.x=-1.1;hudMesh.position.set(0,0.05,0.05);
+let hudAttached=false;
+ctrls.forEach(function(c,i){
+rig.add(c);c.userData={connected:false,hand:'',gamepad:null};
+const m=new THREE.Mesh(new THREE.SphereGeometry(HAND_R,14,10),new THREE.MeshBasicMaterial({color:0x7fe3c4}));
+c.add(m);
+c.addEventListener('connected',function(e){
+c.userData.connected=true;c.userData.hand=e.data.handedness;c.userData.gamepad=e.data.gamepad;
+if(!hudAttached&&e.data.handedness==='left'){c.add(hudMesh);hudAttached=true;}
+});
+c.addEventListener('disconnected',function(){
+c.userData.connected=false;
+if(hudMesh.parent===c){c.remove(hudMesh);hudAttached=false;}
+});
+hands.push({c:c,mesh:m,prev:new V3(),has:false,contact:false,cool:0});
+});
+function drawWrist(info){
+const x=hudCanvas.getContext('2d');
+x.fillStyle='rgba(4,10,12,.92)';x.fillRect(0,0,512,320);x.strokeStyle='#1c2e30';x.lineWidth=4;x.strokeRect(2,2,508,316);
+x.textAlign='left';x.textBaseline='middle';
+if(G.state!=='playing'){
+x.fillStyle='#7fe3c4';x.font='bold 40px "IBM Plex Mono",monospace';x.fillText('DRAINED',24,60);
+x.fillStyle='#7d928e';x.font='26px "IBM Plex Mono",monospace';
+x.fillText(G.lastResult||'Touch a mode button',24,130);
+x.fillText('on the north wall.',24,170);
+hudTex.needsUpdate=true;return;
+}
+x.fillStyle='#d6e4e0';x.font='bold 30px "IBM Plex Mono",monospace';x.fillText(info.title,20,34);
+x.fillStyle='#ffd24a';x.font='bold 46px "IBM Plex Mono",monospace';x.fillText('KEYS '+info.keys,20,92);
+x.fillStyle='#59ffe0';x.fillText('CODE '+info.code,20,150);
+x.fillStyle='#d6e4e0';x.font='26px "IBM Plex Mono",monospace';x.fillText(info.status,20,206);
+x.fillStyle='#ff5a4a';x.font='bold 34px "IBM Plex Mono",monospace';x.fillText(info.warn,20,252);
+x.fillStyle='#7d928e';x.font='24px "IBM Plex Mono",monospace';x.fillText(info.t+'   '+info.foot,20,296);
+hudTex.needsUpdate=true;
+}
+/* ---------- player movement ---------- */
+const XR_OFFS=[0,-0.5],DESK_OFFS=[0,-0.6,-1.2],BODY_R=0.3;
+const _n=new V3(),_w=new V3(),_p=new V3();
+function bodyCollide(offs){
+let ground=false;
+for(let it=0;it<3;it++){
+for(let k=0;k<offs.length;k++){
+_p.set(rig.position.x+headL.x,rig.position.y+headL.y+offs[k],rig.position.z+headL.z);
+for(let i=0;i<solids.length;i++){
+const pen=sphereBox(solids[i],_p,BODY_R,_n);
+if(pen>0){
+rig.position.addScaledVector(_n,pen);_p.addScaledVector(_n,pen);
+const vn=vel.dot(_n);if(vn<0)vel.addScaledVector(_n,-vn);
+if(_n.y>0.5)ground=true;
+}
+}
+}
+}
+return ground;
+}
+const hist=[];let wasContact=false;
+function stepXR(dt){
+headL.copy(camera.position);
+let contact=false;const push=new V3(),hn=new V3();
+const mult=G.role==='monster'?1.28:1.0;
+hands.forEach(function(h,idx){
+if(!h.c.userData.connected){h.has=false;h.contact=false;return;}
+const lp=h.c.position;
+_w.set(rig.position.x+lp.x,rig.position.y+lp.y,rig.position.z+lp.z);
+let bestPen=0;
+for(let i=0;i<solids.length;i++){
+const pen=sphereBox(solids[i],_w,HAND_R+0.012,_n);
+if(pen>bestPen){bestPen=pen;hn.copy(_n);}
+}
+h.contact=bestPen>0;
+if(h.contact&&h.has){
+const dx=h.prev.x-lp.x,dy=h.prev.y-lp.y,dz=h.prev.z-lp.z,dn=dxhn.x+dyhn.y+dzhn.z;
+if(dn>-0.002){
+contact=true;
+if(dn>0){
+push.x+=(hn.xdn+(dx-hn.xdn)0.5)mult;
+push.y+=(hn.ydn+(dy-hn.ydn)0.5)mult;
+push.z+=(hn.zdn+(dz-hn.zdn)0.5)mult;
+haptic(idx,0.25,20);
+}
+}
+}
+h.prev.copy(lp);h.has=true;
+});
+if(contact){
+if(!wasContact)hist.length=0;
+const len=push.length();if(len>0.55)push.multiplyScalar(0.55/len);
+rig.position.add(push);
+hist.push(push.clone().divideScalar(Math.max(dt,0.008)));if(hist.length>4)hist.shift();
+vel.set(0,0,0);hist.forEach(function(v){vel.add(v);});vel.divideScalar(hist.length);
+}else{
+vel.y-=GRAVdt;rig.position.addScaledVector(vel,dt);vel.multiplyScalar(1-0.08dt);
+}
+wasContact=contact;
+const maxSp=G.role==='monster'?MAXV1.2:MAXV;
+if(vel.length()>maxSp)vel.setLength(maxSp);
+bodyCollide(XR_OFFS);
+}
+const keysDown={};let yaw=0,pitch=0,locked=false,deskGround=false;
+function stepDesktop(dt){
+headL.set(0,1.55,0);camera.position.copy(headL);camera.rotation.set(pitch,yaw,0,'YXZ');
+const mult=G.role==='monster'?1.25:1.0;
+const f=(keysDown.w?1:0)-(keysDown.s?1:0),r=(keysDown.d?1:0)-(keysDown.a?1:0),sp=(keysDown.shift?7.5:5.2)*mult;
+let dx=-Math.sin(yaw)*f+Math.cos(yaw)*r,dz=-Math.cos(yaw)f-Math.sin(yaw)r;
+const l=Math.hypot(dx,dz);if(l>1){dx/=l;dz/=l;}
+const k=Math.min(1,dt(deskGround?10:1.5));
+vel.x+=(dxsp-vel.x)k;vel.z+=(dzsp-vel.z)k;
+vel.y-=GRAVdt;if(keysDown[' ']&&deskGround)vel.y=5.8;
+rig.position.addScaledVector(vel,dt);
+deskGround=bodyCollide(DESK_OFFS);
+}
+function inXR(){return renderer.xr.isPresenting;}
+function playerPoints(){
+const h=headW(),a=[h,new V3(h.x,h.y-0.5,h.z)];
+if(inXR())hands.forEach(function(hd){if(hd.c.userData.connected)a.push(new V3(rig.position.x+hd.c.position.x,rig.position.y+hd.c.position.y,rig.position.z+hd.c.position.z));});
+return a;
+}
+/* ---------- game modes & entity management ---------- */
+function clearEntities(){
+monsters.forEach(m=>scene.remove(m.mesh));monsters=[];
+bots.forEach(b=>scene.remove(b.mesh));bots=[];
+}
+function spawnMonster(x,z){
+const mesh=makeMonsterMesh();
+const y=groundAt(x,z,1.0);
+mesh.position.set(x,y,z);
+scene.add(mesh);
+const m={x:x,y:y,z:z,yaw:0,walk:0,path:null,pi:0,repath:0,stuck:0,mesh:mesh};
+monsters.push(m);
+return m;
+}
+function spawnBot(x,z){
+const mesh=makeBotMesh();
+const y=groundAt(x,z,1.0);
+mesh.position.set(x,y,z);
+scene.add(mesh);
+const b={x:x,y:y,z:z,yaw:0,walk:0,path:null,pi:0,repath:0,stuck:0,state:'alive',mesh:mesh};
+bots.push(b);
+return b;
+}
+function startGame(mode){
+clearEntities();
+G.mode=mode;
+G.state='playing';
+G.role=(mode===2)?'monster':'survivor';
+G.keys=0;
+G.letters=[false,false,false,false];
+G.code=pick(WORDS);
+G.entered='';
+G.doorOpen=false;
+G.t=0;
+G.caught=0;
+G.escaped=0;
+G.grace=3.0;
+G.lastResult='';
+// Reset exit door
+exitDoorBox.mesh.position.y=1.55;
+exitDoorBox.minY=0;exitDoorBox.maxY=3.1;
+setupKeypadLetters();
+// Reset items
+items.forEach(it=>{
+it.got=false;
+it.mesh.visible=true;
+if(it.kind==='letter')drawLetter(it.mesh,G.code[it.idx],it.idx);
+});
+// Hand color based on role
+hands.forEach(h=>h.mesh.material.color.setHex(G.role==='monster'?0xff5a4a:0x7fe3c4));
+vel.set(0,0,0);
+if(mode===1){
+// Mode 1: Escape (Player = Survivor, 2 AI Monsters)
+rig.position.copy(SPAWN);
+spawnMonster(14,-11);
+spawnMonster(12,11);
+G.botTotal=0;
+}else if(mode===2){
+// Mode 2: Be the monster (Player = Monster, 4 AI Survivors)
+rig.position.set(14,0,-11);
+[[-16,-10],[-15,10],[-6,-11],[4,11]].forEach(p=>spawnBot(p[0],p[1]));
+G.botTotal=4;
+}else if(mode===3){
+// Mode 3: Turned / Infection (Player + 3 AI Survivors vs 1 AI Monster)
+rig.position.copy(SPAWN);
+[[-15,10],[-6,-11],[4,11]].forEach(p=>spawnBot(p[0],p[1]));
+spawnMonster(14,-11);
+G.botTotal=3;
+}
+$('menu').hidden=true;
+$('hud').hidden=false;
+$('cross').hidden=inXR();
+sfx('start');
+}
+function endGame(won,msg){
+G.state='menu';
+G.lastResult=msg;
+$('menu').hidden=false;
+$('hud').hidden=true;
+$('cross').hidden=true;
+$('resume').hidden=true;
+if(document.pointerLockElement)try{document.exitPointerLock();}catch(e){}
+sfx(won?'win':'lose');
+}
+/* ---------- input and UI ---------- */
+function beginMode(mode){
+initAudio();
+startGame(mode);
+if(!inXR()){
+yaw=0;pitch=0;
+try{renderer.domElement.requestPointerLock();}catch(e){}
+}
+}
+document.querySelectorAll('.modes button').forEach(function(b){
+b.addEventListener('click',function(){beginMode(+b.getAttribute('data-mode'));});
+});
+document.addEventListener('keydown',function(e){
+const k=e.key.toLowerCase();
+if(k===' '||k==='shift'||('wasd'.indexOf(k)>=0&&k.length===1))keysDown[k]=true;
+if(k===' '&&e.target===document.body)e.preventDefault();
+if(/^[0-9]$/.test(k)){
+if(G.state==='menu'&&k>='1'&&k<='3'&&!inXR()){beginMode(+k);return;}
+if(G.state==='playing'){
+const dx=rig.position.x+headL.x-19.7,dz=rig.position.z+headL.z-5.6;
+if(Math.hypot(dx,dz)<4.5)pressKeypad(k==='0'?9:(+k)-1);
+}
+}
+});
+document.addEventListener('keyup',function(e){keysDown[e.key.toLowerCase()]=false;});
+window.addEventListener('blur',function(){for(const k in keysDown)keysDown[k]=false;});
+document.addEventListener('pointerlockchange',function(){
+locked=document.pointerLockElement===renderer.domElement;
+$('resume').hidden=(G.state!=='playing'||locked||inXR());
+});
+renderer.domElement.addEventListener('click',function(){
+if(G.state==='playing'&&!inXR()){
+if(!locked){try{renderer.domElement.requestPointerLock();}catch(e){}}
+else{
+// Desktop center-screen click on keypad buttons
+const ray=new THREE.Raycaster();
+ray.setFromCamera(new THREE.Vector2(0,0),camera);
+const hits=ray.intersectObjects(keypadBtns.map(b=>b.mesh));
+if(hits.length>0&&hits[0].distance<3.5){
+const found=keypadBtns.find(b=>b.mesh===hits[0].object);
+if(found)pressKeypad(found.idx);
+}
+}
+}
+});
+document.addEventListener('mousemove',function(e){
+if(!locked||inXR())return;
+yaw-=e.movementX0.0022;
+pitch=clamp(pitch-e.movementY0.0022,-1.45,1.45);
+});
+window.addEventListener('resize',function(){
+camera.aspect=window.innerWidth/window.innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(window.innerWidth,window.innerHeight);
+});
+if(navigator.xr){
+navigator.xr.isSessionSupported('immersive-vr').then(function(ok){
+if(ok){
+const btn=$('vrbtn');
+btn.hidden=false;
+btn.addEventListener('click',function(){
+initAudio();
+navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']}).then(function(sess){
+renderer.xr.setSession(sess);
+rig.position.copy(SPAWN);
+});
+});
+}
+});
+}
+/* ---------- main simulation & render loop ---------- */
+const clock=new THREE.Clock();
+rig.position.copy(SPAWN);
+function updateWorldInteractions(){
+if(!inXR())return;
+hands.forEach(function(h,idx){
+if(!h.c.userData.connected)return;
+if(h.cool>0)return;
+const hw=new V3(rig.position.x+h.c.position.x,rig.position.y+h.c.position.y,rig.position.z+h.c.position.z);
+if(G.state==='menu'){
+vrModeButtons.forEach(function(b){
+if(hw.distanceTo(b.pos)<0.45){
+h.cool=1.0;
+haptic(idx,0.8,80);
+beginMode(b.mode);
+}
+});
+}else if(G.state==='playing'){
+keypadBtns.forEach(function(b){
+if(hw.distanceTo(b.pos)<0.22){
+h.cool=0.45;
+haptic(idx,0.6,50);
+pressKeypad(b.idx);
+}
+});
+}
+});
+}
+function updateItems(dt){
+const pts=playerPoints();
+items.forEach(function(it){
+if(it.got)return;
+it.mesh.rotation.y+=dt1.8;
+it.mesh.position.y=it.y+Math.sin(G.t2.5+it.idx)*0.12;
+if(G.role==='survivor'){
+for(let i=0;i<pts.length;i++){
+if(pts[i].distanceTo(it.mesh.position)<0.95){
+it.got=true;
+it.mesh.visible=false;
+sfx('pick');
+if(it.kind==='key')G.keys++;
+else G.letters[it.idx]=true;
+updateKeypadScreen();
+break;
+}
+}
+}
+});
+}
+function updateBots(dt){
+const ph=headW();
+bots.forEach(function(b){
+if(b.state!=='alive')return;
+b.repath-=dt;
+// Check if caught by any AI monster or by player monster
+let caught=false;
+if(G.grace<=0){
+if(G.role==='monster'&&Math.hypot(ph.x-b.x,ph.z-b.z)<1.25&&Math.abs(ph.y-b.y)<1.8)caught=true;
+for(let i=0;i<monsters.length;i++){
+const m=monsters[i];
+if(Math.hypot(m.x-b.x,m.z-b.z)<1.15&&Math.abs(m.y-b.y)<1.6){caught=true;break;}
+}
+}
+if(caught){
+b.state='turned';
+scene.remove(b.mesh);
+G.caught++;
+sfx('caught');
+spawnMonster(b.x,b.z);
+return;
+}
+// Bot AI movement: gather keys or escape
+if(b.repath<=0||b.stuck>0.8){
+b.repath=rnd(1.2,2.2);
+b.stuck=0;
+if(G.mode===2){
+// In Mode 2, bots gradually collect keys & unlock exit so player has urgency
+if(G.t>25&&G.keys<KEYS_NEED)G.keys=Math.min(KEYS_NEED,Math.floor((G.t-15)/14));
+if(G.keys>=KEYS_NEED&&G.t>90&&!G.doorOpen){
+G.doorOpen=true;
+exitDoorBox.mesh.position.y=4.3;
+exitDoorBox.minY=3.0;exitDoorBox.maxY=5.6;
+updateKeypadScreen();
+}
+}
+if(G.doorOpen){
+b.path=findPath(b.x,b.z,b.y,22.5,7.5,0);
+}else{
+const target=randomNode(6,b,true);
+b.path=findPath(b.x,b.z,b.y,target.x,target.z,target.y);
+}
+b.pi=0;
+}
+aiMove(b,dt,3.6);
+poseEntity(b,true);
+if(G.doorOpen&&b.x>20.8&&Math.abs(b.z-7.5)<2.2){
+b.state='escaped';
+scene.remove(b.mesh);
+G.escaped++;
+sfx('open');
+}
+});
+}
+function updateMonsters(dt){
+const ph=headW();
+let minDist=99;
+monsters.forEach(function(m){
+const dPlayer=Math.hypot(ph.x-m.x,ph.z-m.z);
+if(G.role==='survivor'&&dPlayer<minDist)minDist=dPlayer;
+m.repath-=dt;
+if(m.repath<=0||m.stuck>0.8){
+m.repath=rnd(0.6,1.2);
+m.stuck=0;
+// Pick closest survivor target (player if survivor, or alive bots)
+let tx=null,tz=null,ty=0,bestD=999;
+if(G.role==='survivor'){
+tx=ph.x;tz=ph.z;ty=groundAt(ph.x,ph.z,ph.y+0.5);bestD=dPlayer;
+}
+bots.forEach(function(b){
+if(b.state==='alive'){
+const d=Math.hypot(b.x-m.x,b.z-m.z);
+if(d<bestD){bestD=d;tx=b.x;tz=b.z;ty=b.y;}
+}
+});
+if(tx!==null&&bestD<22){
+m.path=findPath(m.x,m.z,m.y,tx,tz,ty);
+}else{
+const rndN=randomNode(8,m,false);
+m.path=findPath(m.x,m.z,m.y,rndN.x,rndN.z,rndN.y);
+}
+m.pi=0;
+}
+aiMove(m,dt,4.35);
+poseEntity(m,true);
+// Check catching player
+if(G.role==='survivor'&&G.grace<=0&&dPlayer<1.15&&Math.abs(ph.y-1.2-m.y)<1.6){
+sfx('caught');
+if(G.mode===1){
+endGame(false,'CAUGHT BY THE MONSTER');
+}else if(G.mode===3){
+// Player turns into a monster!
+G.role='monster';
+G.grace=2.0;
+hands.forEach(h=>h.mesh.material.color.setHex(0xff5a4a));
+}
+}
+});
+// Danger vignette & audio rumble
+if(G.state==='playing'&&G.role==='survivor'){
+const danger=clamp(1-(minDist-1.5)/8.0,0,1);
+$('vig').style.opacity=(danger0.85).toFixed(2);
+if(rumbleG&&AC)rumbleG.gain.setTargetAtTime(danger0.25,AC.currentTime,0.1);
+}else{
+$('vig').style.opacity='0';
+if(rumbleG&&AC)rumbleG.gain.setTargetAtTime(0,AC.currentTime,0.1);
+}
+}
+function checkWinConditions(){
+if(G.state!=='playing')return;
+const ph=headW();
+// Survivor escapes through open exit door
+if(G.role==='survivor'&&G.doorOpen&&ph.x>20.8&&Math.abs(ph.z-7.5)<2.4){
+endGame(true,'YOU ESCAPED THE NATATORIUM!');
+return;
+}
+const aliveBots=bots.filter(b=>b.state==='alive').length;
+if(G.mode===2){
+if(aliveBots===0)endGame(true,'ALL SURVIVORS HUNTED!');
+else if(G.escaped>=2)endGame(false,'2 SURVIVORS ESCAPED!');
+}else if(G.mode===3){
+if(G.role==='monster'&&aliveBots===0){
+endGame(true,'ALL SURVIVORS TURNED!');
+}
+}
+}
+function updateHUD(){
+const mins=Math.floor(G.t/60),secs=Math.floor(G.t%60);
+const timeStr=String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0');
+const codeStr=G.letters.map((has,i)=>has?G.code[i]:'_').join(' ');
+const aliveBots=bots.filter(b=>b.state==='alive').length;
+let title='MODE 1: ESCAPE',status='Find 5 keys & 4-letter code',warn='';
+if(G.mode===2){
+title='MODE 2: MONSTER';
+status='Survivors left: '+aliveBots+' | Escaped: '+G.escaped+'/2';
+warn='HUNT THEM DOWN';
+}else if(G.mode===3){
+title=G.role==='monster'?'MODE 3: TURNED (MONSTER)':'MODE 3: TURNED (SURVIVOR)';
+status=G.role==='monster'?'Survivors left: '+aliveBots:'Survive or hunt if turned';
+warn=G.role==='monster'?'YOU ARE TURNED':'';
+}
+if(G.role==='survivor'&&G.doorOpen)warn='EXIT DOOR OPEN (EAST)!';
+drawWrist({
+title:title,
+keys:G.keys+'/'+KEYS_NEED,
+code:codeStr,
+status:status,
+warn:warn,
+t:timeStr,
+foot:G.role.toUpperCase()
+});
+if(G.state==='playing'){
+$('hud').innerHTML=
+''+title+'  ['+timeStr+']\n'+
+'KEYS: '+G.keys+'/'+KEYS_NEED+'   CODE: '+codeStr+'\n'+
+status+(warn?'\n'+warn+'':'');
+}
+}
+renderer.setAnimationLoop(function(){
+const dt=Math.min(clock.getDelta(),0.05);
+G.t+=dt;
+if(G.grace>0)G.grace-=dt;
+hands.forEach(h=>{if(h.cool>0)h.cool-=dt;});
+// Flicker ceiling lights
+flick.forEach(f=>{
+f.l.intensity=0.65+Math.sin(G.t*17+f.ph)*0.15+(Math.random()>0.96?-0.4:0);
+});
+if(inXR())stepXR(dt);
+else stepDesktop(dt);
+updateWorldInteractions();
+if(G.state==='playing'){
+updateItems(dt);
+updateBots(dt);
+updateMonsters(dt);
+checkWinConditions();
+}
+updateHUD();
+renderer.render(scene,camera);
+});
+})();
