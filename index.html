@@ -54,7 +54,8 @@ body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 'IBM Plex Mono
   <div id="resume" hidden>Click the game to look around</div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script>
+<script src="https://jsdelivr.net"></script>
+  <script>
 (function(){
 'use strict';
 const V3=THREE.Vector3;
@@ -845,27 +846,28 @@ window.addEventListener('resize',function(){
 camera.aspect=window.innerWidth/window.innerHeight;
 camera.updateProjectionMatrix();
 renderer.setSize(window.innerWidth,window.innerHeight);
-});
-if(navigator.xr){
-navigator.xr.isSessionSupported('immersive-vr').then(function(ok){
-if(ok){
-const btn=$('vrbtn');
-btn.hidden=false;
-btn.addEventListener('click',function(){
-initAudio();
-navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor']}).then(function(sess){
-renderer.xr.setSession(sess);
-rig.position.copy(SPAWN);
-});
-});
-}
-});
+ }); 
+if(navigator.xr){ 
+  navigator.xr.isSessionSupported('immersive-vr').then(function(ok){
+    if(ok){
+      const btn=$('vrbtn');
+      btn.hidden=false;
+      btn.onclick=function(){
+        initAudio();
+        renderer.xr.setReferenceSpaceType('local-floor');
+        navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']}).then(function(sess){
+          renderer.xr.setSession(sess);
+          rig.position.copy(SPAWN);
+        }).catch(function(e){ alert('VR Error: ' + e.message); });
+      };
+    }
+  });
 }
 /* ---------- main simulation & render loop ---------- */
 const clock=new THREE.Clock();
 rig.position.copy(SPAWN);
 function updateWorldInteractions(){
-if(!inXR())return;
+  if(!inXR())return;
 hands.forEach(function(h,idx){
 if(!h.c.userData.connected)return;
 if(h.cool>0)return;
