@@ -853,7 +853,7 @@ const btn=$('vrbtn');
 btn.hidden=false;
 btn.addEventListener('click',function(){
 initAudio();
-navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']}).then(function(sess){
+navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor']}).then(function(sess){
 renderer.xr.setSession(sess);
 rig.position.copy(SPAWN);
 });
